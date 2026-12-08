@@ -15,7 +15,7 @@ Modules:
 
 # Bumped by An on every contract change (CONTRIBUTING.md, Section 4).
 # Defined before the imports below because contracts.ui reads it.
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 3
 
 from contracts.config import DEFAULT_POLICY, Policy  # noqa: E402
 from contracts.messages import ALL_MESSAGES, Message  # noqa: E402

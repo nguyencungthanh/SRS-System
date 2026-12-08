@@ -18,17 +18,38 @@ from typing import Any
 
 import scenarios
 from app.replay import replay
+from contracts.codec import from_dict
 from contracts.config import Policy
 from contracts.enums import RejectReason, Role, SimState
 from contracts.ids import PREFIX_POLICY, PREFIX_RUN, IdGen
-from contracts.messages import Message, PolicyActivated, PolicyDecision, PolicyRecommended
+from contracts.messages import (
+    AlarmPressed,
+    CabinDestinationPressed,
+    DoorRequest,
+    HallCallPressed,
+    Message,
+    PassengerBoard,
+    PassengerExit,
+    PolicyActivated,
+    PolicyDecision,
+    PolicyRecommended,
+)
 from contracts.runtime import SimCommand, SnapshotCallback
 from contracts.ui import CommandResult, OptimizationRunView, Snapshot
 from optimization.report import METHODS, Inputs, Outcome
 from simulation.engine import Engine, ModuleSet
+from simulation.scenario import Scenario
 
 TICK_S = 0.1
 MIN_SPEED, MAX_SPEED = 0.1, 50.0
+PANEL_COMMANDS = (
+    HallCallPressed,
+    CabinDestinationPressed,
+    DoorRequest,
+    AlarmPressed,
+    PassengerBoard,
+    PassengerExit,
+)
 
 
 def _ok(ident: str | None = None) -> CommandResult:
@@ -94,6 +115,8 @@ class SimRunner:
         self.modules = modules
         self.speed = min(max(speed, MIN_SPEED), MAX_SPEED)
         self.engine = Engine(modules, scenarios.get(scenario, seed), seed, log_path)
+        # Panel commands may start manual play until the operator starts the scenario.
+        self._manual_source: Scenario | None = self.engine.scenario
         self._subscribers: list[SnapshotCallback] = []
         self._dirty = True
         self._closed = False
@@ -110,6 +133,17 @@ class SimRunner:
     def submit(self, msg: Message) -> CommandResult:
         if self.engine.state == SimState.STOPPED:
             return _refused(RejectReason.INVALID_STATE.value)
+        if (
+            self._manual_source is not None
+            and self.engine.state == SimState.PAUSED
+            and isinstance(msg, PANEL_COMMANDS)
+        ):
+            if not self.engine.scenario.manual_mode:
+                pending = [from_dict(entry) for entry in self.engine.inputs]
+                self.engine.reset(self._manual_source.for_manual_play())
+                for queued in pending:
+                    self.engine.submit(queued)
+            self.engine.start()
         stamped = self.engine.submit(msg)
         self._dirty = True
         return _ok(stamped.msg_id)
@@ -121,6 +155,10 @@ class SimRunner:
             return _refused(RejectReason.UNKNOWN_ID.value)
         self._dirty = True
         if command == SimCommand.START:
+            if self._manual_source is not None and self.engine.scenario.manual_mode:
+                self.engine.reset(self._manual_source)
+                self._new_engine()
+            self._manual_source = None
             self.engine.start()
         elif command == SimCommand.PAUSE:
             self.engine.pause()
@@ -132,6 +170,7 @@ class SimRunner:
             except KeyError:
                 return _refused(RejectReason.UNKNOWN_ID.value)
             self.engine.reset(scenario, seed)
+            self._manual_source = scenario
             self._new_engine()
         elif command == SimCommand.REPLAY:
             try:
@@ -139,6 +178,7 @@ class SimRunner:
             except (KeyError, OSError, ValueError, StopIteration):
                 return _refused(RejectReason.UNKNOWN_ID.value)
             self.engine = engine
+            self._manual_source = None
             self._new_engine()
             return _ok("IDENTICAL" if identical else "DIFFERENT")
         elif command == SimCommand.SPEED:

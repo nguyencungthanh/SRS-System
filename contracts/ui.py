@@ -8,7 +8,7 @@ Snapshot assembly (engine):
     dests    <- every cabin.snapshot()["dests"], concatenated in CAR_ORDER
     calls    <- dispatch.snapshot()["calls"];  policy <- dispatch.snapshot()["policy"]
     missions <- cc.snapshot()["missions"];     alerts <- cc.snapshot()["alerts"]
-    metrics, last_events, t_sim, sim_state, seed, contract_version <- engine
+    metrics, last_events, t_sim, sim_state, manual_mode, seed, contract_version <- engine
 
 REST body rule: the JSON body of a command is the message's own fields WITHOUT
 ``msg_id``, ``t_sim`` and ``deliver_at`` (the engine sets those), plus ``"role"`` when the
@@ -16,7 +16,7 @@ message has no role field of its own. Every endpoint answers ``CommandResult``.
 """
 
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from contracts import CONTRACT_VERSION
 from contracts.config import CARS, DEFAULT_POLICY
@@ -37,12 +37,14 @@ from contracts.enums import (
 from contracts.messages import (
     AlarmPressed,
     AlertAcknowledged,
+    BoardCabin,
     CabinDestinationPressed,
     DoorRequest,
     FaultCleared,
     FaultInjected,
     FireAlarm,
     HallCallPressed,
+    LeaveCabin,
     MaintenanceSet,
     Message,
     MissionLoadConfirmed,
@@ -80,6 +82,9 @@ class CarView(TypedDict):
     locked: bool
     load_kg: float
     passengers: int
+    onboard_passenger_ids: NotRequired[list[str]]
+    boarding_allowed: NotRequired[bool]
+    board_cabin_available: NotRequired[bool]  # the passenger door can be opened here
     mode: str  # CabinMode
     faults: list[str]  # FaultKind
     route_version: int
@@ -187,6 +192,7 @@ class WearView(TypedDict):
 class Snapshot(TypedDict):
     t_sim: float
     sim_state: str  # SimState
+    manual_mode: NotRequired[bool]  # defaults to False when absent
     seed: int
     contract_version: int
     policy: PolicyView
@@ -245,7 +251,9 @@ COMMANDS: tuple[Command, ...] = (
     Command("/hall-call", HallCallPressed, _ANYONE),
     Command("/destination", CabinDestinationPressed, frozenset({Role.PASSENGER})),
     Command("/passenger/board", PassengerBoard, _OPERATOR),
+    Command("/passenger/board-cabin", BoardCabin, frozenset({Role.PASSENGER, Role.OPERATOR})),
     Command("/passenger/exit", PassengerExit, _OPERATOR),
+    Command("/passenger/leave-cabin", LeaveCabin, frozenset({Role.PASSENGER, Role.OPERATOR})),
     Command("/door", DoorRequest, frozenset({Role.PASSENGER})),
     Command("/alarm", AlarmPressed, _ANYONE),
     Command("/mission", MissionRequest, frozenset({Role.MEDICAL_COORDINATOR, Role.BUILDING_STAFF})),
@@ -293,6 +301,9 @@ def fake_snapshot(t_sim: float = 0.0) -> Snapshot:
             "locked": True,
             "load_kg": 0.0,
             "passengers": 0,
+            "onboard_passenger_ids": [],
+            "boarding_allowed": False,
+            "board_cabin_available": True,
             "mode": CabinMode.AUTO,
             "faults": [],
             "route_version": 0,
@@ -309,6 +320,7 @@ def fake_snapshot(t_sim: float = 0.0) -> Snapshot:
             "P1",
             p1_pos,
             direction=Direction.DOWN if p1_pos > 27.0 else Direction.IDLE,
+            board_cabin_available=p1_pos == 27.0,
             route_version=8,
             stops=[
                 {
@@ -328,6 +340,8 @@ def fake_snapshot(t_sim: float = 0.0) -> Snapshot:
             locked=False,
             load_kg=150.0,
             passengers=2,
+            onboard_passenger_ids=["PAX-0001", "PAX-0002"],
+            boarding_allowed=True,
             route_version=3,
         ),
         car("G1", 3.0),
@@ -337,6 +351,7 @@ def fake_snapshot(t_sim: float = 0.0) -> Snapshot:
     return {
         "t_sim": t_sim,
         "sim_state": SimState.RUNNING,
+        "manual_mode": False,
         "seed": 1,
         "contract_version": CONTRACT_VERSION,
         "policy": {

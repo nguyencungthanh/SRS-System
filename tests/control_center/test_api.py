@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from api import create_app
 from app.modules import module_set
+from app.replay import replay
 from app.runner import SimRunner
 from contracts.enums import Direction, MissionType, Role
 from contracts.messages import HallCallPressed, Message, MissionRequest
@@ -206,6 +207,15 @@ def test_UI_01_snapshot_and_scenarios(client):
     assert client.get("/scenarios").json() == ["AT-01", "DEMO"]
 
 
+@pytest.mark.parametrize("path", ["/", "/index.html", "/app.js?v=3", "/style.css"])
+def test_UI_control_room_assets_are_revalidated(control, path):
+    client = TestClient(create_app(control))
+    response = client.get(path)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-cache"
+    cached = client.get(path, headers={"If-None-Match": response.headers["etag"]})
+    assert cached.status_code == 304 and cached.headers["cache-control"] == "no-cache"
+
+
 def test_UI_01_websocket_sends_a_snapshot_on_connect_and_unsubscribes_on_close(client, control):
     with client.websocket_connect("/ws") as ws:
         assert ws.receive_json()["t_sim"] == fake_snapshot()["t_sim"]
@@ -231,6 +241,188 @@ def test_HY_05_real_engine_mission_reaches_control_center(runner):
     (mission,) = client.get("/snapshot").json()["missions"]
     # Control Center approved it; the fake Dispatch has already moved it on (e.g. RESERVED).
     assert mission["mission_id"] == "MS-0001" and mission["status"] != "REJECTED"
+
+
+def test_UI_02_UI_03_manual_ride_before_start(tmp_path):
+    modules, _ = module_set(dispatch="real", cabin="real", cc="real")
+    runner = SimRunner(modules)
+    client = TestClient(create_app(runner, web_dir=None))
+    runner.tick(3.0)
+    assert client.get("/snapshot").json()["t_sim"] == 0
+
+    assert client.post("/hall-call", json={"floor": 8, "direction": "DOWN"}).json()["ok"]
+    runner.tick(5.5)
+    at_pickup = client.get("/snapshot").json()
+    (call,) = at_pickup["calls"]
+    assert at_pickup["manual_mode"] and (call["owner"], call["status"]) == ("P2", "SERVED")
+    car = next(c for c in at_pickup["cars"] if c["car_id"] == "P2")
+    assert (car["floor_display"], car["door"]) == (8, "OPEN")
+
+    passenger = {"car_id": "P2", "passenger_id": "PAX-1"}
+    board = {**passenger, "role": "OPERATOR", "weight_kg": 75}
+    destination = {**passenger, "role": "PASSENGER", "floor": 3}
+    assert client.post("/passenger/board", json=board).json()["ok"]
+    assert client.post("/destination", json=destination).json()["ok"]
+    runner.tick(20.0)
+    after_ride = client.get("/snapshot").json()
+    (stop,) = after_ride["dests"]
+    car = next(c for c in after_ride["cars"] if c["car_id"] == "P2")
+    assert (car["floor_display"], stop["status"], len(after_ride["calls"])) == (3, "SERVED", 1)
+
+    trace = tmp_path / "manual.jsonl"
+    runner.engine.save_trace(trace)
+    assert replay(trace, modules)[1]
+
+    assert client.post("/sim/start", json={"role": "OPERATOR"}).json()["ok"]
+    runner.tick(3.0)
+    scripted = client.get("/snapshot").json()
+    (call,) = scripted["calls"]
+    assert not scripted["manual_mode"] and (call["floor"], call["created_at"]) == (1, 2)
+
+
+def test_UI_03_cabin_button_starts_manual_play_after_reset():
+    modules, _ = module_set(dispatch="real", cabin="real", cc="real")
+    runner = SimRunner(modules)
+    client = TestClient(create_app(runner, web_dir=None))
+    operator = {"role": "OPERATOR"}
+    assert client.post("/sim/start", json=operator).json()["ok"]
+    runner.tick(1.0)
+    assert client.post("/sim/pause", json=operator).json()["ok"]
+    door = {"role": "PASSENGER", "car_id": "P1", "open": True}
+    assert client.post("/door", json=door).json()["ok"]
+    runner.tick(5.0)
+    assert runner.snapshot()["t_sim"] == 1.0
+
+    assert client.post("/sim/reset", json={**operator, "scenario": "AT-03"}).json()["ok"]
+    assert client.post("/door", json=door).json()["ok"]
+    runner.tick(2.0)
+    snapshot = client.get("/snapshot").json()
+    assert snapshot["manual_mode"] and snapshot["t_sim"] == 2.0
+    assert snapshot["cars"][0]["door"] == "OPEN" and snapshot["missions"] == []
+
+
+def test_UI_03_boarding_status_confirms_the_passenger_from_cabin_state():
+    modules, _ = module_set(dispatch="real", cabin="real", cc="real")
+    runner = SimRunner(modules)
+    client = TestClient(create_app(runner, web_dir=None))
+    passenger = {"car_id": "P4", "passenger_id": "PAX-1"}
+    board = {**passenger, "role": "OPERATOR", "weight_kg": 75}
+
+    def car():
+        return next(c for c in client.get("/snapshot").json()["cars"] if c["car_id"] == "P4")
+
+    assert not car()["boarding_allowed"]
+    assert client.post("/passenger/board", json=board).json()["ok"]
+    runner.tick(0.1)
+    assert car()["onboard_passenger_ids"] == []
+
+    door = {"role": "PASSENGER", "car_id": "P4", "open": True}
+    assert client.post("/door", json=door).json()["ok"]
+    runner.tick(1.5)
+    assert car()["boarding_allowed"]
+    assert client.post("/passenger/board", json=board).json()["ok"]
+    runner.tick(0.1)
+    assert car()["onboard_passenger_ids"] == ["PAX-1"]
+
+    destination = {**passenger, "role": "PASSENGER", "floor": 1}
+    assert client.post("/destination", json=destination).json()["ok"]
+    runner.tick(0.1)
+    (stop,) = client.get("/snapshot").json()["dests"]
+    assert stop["floor"] == 1 and stop["status"] == "PENDING"
+
+    assert client.post("/passenger/exit", json={**passenger, "role": "OPERATOR"}).json()["ok"]
+    runner.tick(0.1)
+    assert car()["onboard_passenger_ids"] == []
+
+
+@pytest.mark.parametrize("cabin_kind", ["real", "fake"])
+def test_UI_03_board_cabin_opens_doors_and_boards_before_start(cabin_kind, tmp_path):
+    modules, _ = module_set(dispatch="real", cabin=cabin_kind, cc="real")
+    runner = SimRunner(modules)
+    client = TestClient(create_app(runner, web_dir=None))
+    passenger = {"car_id": "P4", "passenger_id": "PAX-1"}
+    board = {**passenger, "role": "OPERATOR", "weight_kg": 82}
+
+    def car():
+        return next(c for c in client.get("/snapshot").json()["cars"] if c["car_id"] == "P4")
+
+    assert car()["door"] == "CLOSED" and car()["board_cabin_available"]
+    assert client.post("/passenger/board-cabin", json=board).json()["ok"]
+    runner.tick(0.5)
+    if cabin_kind == "real":
+        assert car()["door"] == "OPENING" and car()["onboard_passenger_ids"] == []
+    runner.tick(1.0)
+    assert car()["door"] == "OPEN" and car()["onboard_passenger_ids"] == ["PAX-1"]
+    assert car()["load_kg"] == 82
+    assert client.get("/snapshot").json()["manual_mode"]
+
+    destination = {**passenger, "role": "PASSENGER", "floor": 1}
+    assert client.post("/destination", json=destination).json()["ok"]
+    runner.tick(6.0)
+    (stop,) = client.get("/snapshot").json()["dests"]
+    assert stop["floor"] == 1 and stop["status"] == "PENDING"
+    assert car()["door"] == "CLOSED" and not car()["board_cabin_available"]
+
+    response = client.post("/passenger/board-cabin", json={**board, "passenger_id": "PAX-2"})
+    assert response.json()["ok"]
+    runner.tick(0.1)
+    assert car()["door"] == "CLOSED" and car()["onboard_passenger_ids"] == ["PAX-1"]
+
+    runner.tick(65.0)
+    assert (car()["floor_display"], car()["door"]) == (1, "CLOSED")
+    leave = {**passenger, "role": "PASSENGER"}
+    assert client.post("/passenger/leave-cabin", json=leave).json()["ok"]
+    runner.tick(0.5)
+    if cabin_kind == "real":
+        assert car()["door"] == "OPENING" and car()["onboard_passenger_ids"] == ["PAX-1"]
+    runner.tick(1.0)
+    assert car()["door"] == "OPEN" and car()["onboard_passenger_ids"] == []
+    assert car()["load_kg"] == 0
+
+    trace = tmp_path / "board-cabin.jsonl"
+    runner.engine.save_trace(trace)
+    assert replay(trace, modules)[1]
+
+
+def test_UI_03_passenger_can_board_ride_and_leave_after_a_manual_hall_call():
+    modules, _ = module_set(dispatch="real", cabin="real", cc="real")
+    runner = SimRunner(modules)
+    client = TestClient(create_app(runner, web_dir=None))
+    hall_call = {"role": "PASSENGER", "floor": 29, "direction": "DOWN"}
+    assert client.post("/hall-call", json=hall_call).json()["ok"]
+    runner.tick(9.0)  # P4 has served the call and its pickup doors have closed.
+    pickup = client.get("/snapshot").json()
+    (call,) = pickup["calls"]
+    (car,) = [car for car in pickup["cars"] if car["car_id"] == call["owner"]]
+    assert pickup["manual_mode"] and (call["status"], car["car_id"]) == ("SERVED", "P4")
+    assert (car["floor_display"], car["door"]) == (29, "CLOSED")
+
+    passenger = {"role": "PASSENGER", "car_id": "P4", "passenger_id": "PAX-1"}
+    assert client.post("/passenger/board-cabin", json=passenger).json()["ok"]
+    runner.tick(1.5)
+    boarded = client.get("/snapshot").json()
+    (car,) = [car for car in boarded["cars"] if car["car_id"] == "P4"]
+    assert car["door"] == "OPEN" and car["onboard_passenger_ids"] == ["PAX-1"]
+
+    assert client.post("/destination", json={**passenger, "floor": 28}).json()["ok"]
+    runner.tick(6.0)
+    assert client.post("/passenger/leave-cabin", json=passenger).json()["ok"]
+    runner.tick(0.1)
+    moving = client.get("/snapshot").json()
+    car = next(car for car in moving["cars"] if car["car_id"] == "P4")
+    assert car["door"] == "CLOSED" and not car["board_cabin_available"]
+    assert car["onboard_passenger_ids"] == ["PAX-1"]
+
+    runner.tick(8.0)
+    arrived = client.get("/snapshot").json()
+    (stop,) = arrived["dests"]
+    assert arrived["manual_mode"] and arrived["calls"] == pickup["calls"]
+    assert (stop["car_id"], stop["floor"], stop["status"]) == ("P4", 28, "SERVED")
+    assert client.post("/passenger/leave-cabin", json=passenger).json()["ok"]
+    runner.tick(1.5)
+    exited = client.get("/snapshot").json()
+    car = next(car for car in exited["cars"] if car["car_id"] == "P4")
+    assert exited["manual_mode"] and car["onboard_passenger_ids"] == []
 
 
 # --- verification findings F2, F3, F6, F16 (15/11) ----------------------------------------

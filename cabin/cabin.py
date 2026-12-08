@@ -53,6 +53,7 @@ from contracts.messages import (
     TIMER_START,
     AlarmPressed,
     Alert,
+    BoardCabin,
     CabinDestinationPressed,
     CabinInit,
     CabinTelemetry,
@@ -60,6 +61,7 @@ from contracts.messages import (
     FaultCleared,
     FaultInjected,
     FireAlarm,
+    LeaveCabin,
     MaintenanceSet,
     Message,
     MissionLoadConfirmed,
@@ -115,6 +117,7 @@ class Cabin:
 
         # passengers and load
         self.onboard: dict[str, float] = {}  # passenger_id -> kg
+        self._passenger_door_requests: dict[str, BoardCabin | LeaveCabin] = {}
         self.cargo_kg = 0.0
         self.dests: dict[str, tuple[int, DestStatus]] = {}
 
@@ -163,6 +166,8 @@ class Cabin:
                 self._on_proposal(msg, now, out)
             case RouteVersionQuery():
                 self._on_version_query(msg, now, out)
+            case BoardCabin() | LeaveCabin():
+                self._on_passenger_door_request(msg, now, out)
             case PassengerBoard():
                 self._on_board(msg, now, out)
             case PassengerExit():
@@ -205,6 +210,9 @@ class Cabin:
             "locked": self._locked(),
             "load_kg": self.load_kg,
             "passengers": len(self.onboard),
+            "onboard_passenger_ids": sorted(self.onboard),
+            "boarding_allowed": self._doorway_open(),
+            "board_cabin_available": self._can_use_passenger_door(),
             "mode": self.mode.value,
             "faults": sorted(f.value for f in self.faults),
             "route_version": self.version,
@@ -528,6 +536,10 @@ class Cabin:
         self.door_held = False
         if changed:
             self._event(now, out, ENTRY_EVENT[new])
+        if new == DoorState.OPEN:
+            for request in self._passenger_door_requests.values():
+                self._apply_passenger_door_request(request, now, out)
+            self._passenger_door_requests.clear()
         duration = DURATION[new]
         if duration is not None:
             out.append(self._timer(now, duration, KEY_DOOR, self.door_epoch))
@@ -647,6 +659,32 @@ class Cabin:
         """People can only get on or off at a landing with the doors fully open: never
         through closed doors, never between floors (EMG-02, 5.5)."""
         return self._at_landing() and self.door == DoorState.OPEN
+
+    def _can_use_passenger_door(self) -> bool:
+        return self._at_landing() and (
+            self.door != DoorState.CLOSED or self.hold != CabinMode.FAULT_HOLD
+        )
+
+    def _on_passenger_door_request(
+        self, msg: BoardCabin | LeaveCabin, now: float, out: list[Message]
+    ) -> None:
+        should_board = isinstance(msg, BoardCabin)
+        aboard = msg.passenger_id in self.onboard
+        if should_board == aboard or not self._can_use_passenger_door():
+            return
+        if self._doorway_open():
+            self._apply_passenger_door_request(msg, now, out)
+            return
+        self._passenger_door_requests.setdefault(msg.passenger_id, msg)
+        self._door(DoorInput.OPEN_BUTTON, now, out)
+
+    def _apply_passenger_door_request(
+        self, msg: BoardCabin | LeaveCabin, now: float, out: list[Message]
+    ) -> None:
+        if isinstance(msg, BoardCabin):
+            self._on_board(msg, now, out)
+        else:
+            self._on_exit(msg, now, out)
 
     def _on_board(self, msg: PassengerBoard, now: float, out: list[Message]) -> None:
         if not self._doorway_open() or msg.passenger_id in self.onboard:

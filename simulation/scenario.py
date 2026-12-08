@@ -1,6 +1,6 @@
 """What a scenario is: initial fleet, virtual passengers, scripted inputs, network rules."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from contracts.config import DEFAULT_PASSENGER_KG, DEFAULT_POLICY, WEAR_MONTH_S, Policy
 from contracts.enums import Direction
@@ -49,3 +49,17 @@ class Scenario:
     # Wear NFR (D-76, D-79): the length of a "month"; trip counters reset every
     # WEAR_RESET_MONTHS months. Wear studies shorten it to cover months in hours.
     wear_month_s: float = WEAR_MONTH_S
+    manual_mode: bool = False
+
+    def for_manual_play(self) -> "Scenario":
+        """Use the scenario's fleet layout and policy for an open-ended manual session."""
+        return replace(
+            self,
+            fleet=tuple(CabinInit(car_id=car.car_id, floor=car.floor) for car in self.fleet),
+            duration_s=float("inf"),
+            passengers=(),
+            inputs=(),
+            network=(),
+            wear_month_s=WEAR_MONTH_S,
+            manual_mode=True,
+        )

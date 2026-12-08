@@ -426,7 +426,7 @@ function buildCabinPicker(cars) {
 function buildCabinPanel() {
   const pad = $("#cabin-buttons");
   pad.innerHTML = Array.from({ length: FLOORS }, (_, i) => i + 1).map((f) => (
-    `<button type="button" class="dest-btn" data-dest="${f}" aria-label="Go to floor ${f}">${f}</button>`
+    `<button type="button" class="dest-btn" data-dest="${f}" aria-label="Go to floor ${f}" disabled>${f}</button>`
   )).join("");
 }
 
@@ -467,6 +467,7 @@ function destinationState(snap, carId, floor) {
 
 function renderCabin(snap) {
   const car = snap.cars.find((c) => c.car_id === cabinCar);
+  renderBoarding(car);
   if (!car) { // no car in this scenario: show nothing rather than a previous car's state
     $("#cabin-floor").textContent = "-";
     $("#cabin-dir").textContent = "";
@@ -488,6 +489,27 @@ function renderCabin(snap) {
 
 function passengerId() {
   return $("#cabin-pax").value.trim() || "PAX-1";
+}
+
+function renderBoarding(car) {
+  const passenger = passengerId();
+  const aboard = car?.onboard_passenger_ids?.includes(passenger);
+  const boardingAllowed = car?.boarding_allowed ?? (car?.door === "OPEN");
+  const canUseDoor = car?.board_cabin_available ?? boardingAllowed;
+  $("#board-cabin").disabled = !canUseDoor || aboard === true;
+  $("#board-form button[value='exit']").disabled = !canUseDoor || aboard !== true;
+  $$(".dest-btn").forEach((button) => { button.disabled = !car || aboard === false; });
+
+  let message = "Select a car to board.";
+  if (aboard) {
+    message = `${passenger} is on board ${car.car_id}. Choose a floor.`;
+  } else if (canUseDoor) {
+    message = `Board cabin opens ${car.car_id}’s doors and boards ${passenger}.`;
+  } else if (car) {
+    message = `Board ${car.car_id} when it is stopped at a floor and can open its doors.`;
+  }
+  const status = $("#boarding-status");
+  if (status.textContent !== message) status.textContent = message;
 }
 
 // --- OPT-06 optimization view -------------------------------------------------------
@@ -528,15 +550,16 @@ function renderOptimization(snap) {
 // --- render everything --------------------------------------------------------------
 
 function render(snap) {
-  // Time going backwards means reset or replay. (Out-of-order poll answers cannot cause
-  // it: refresh() never has two requests in flight.)
-  const isReset = lastSnapshot !== null && snap.t_sim < lastSnapshot.t_sim;
+  // A reset, replay, or switch into or out of manual mode starts a new set of destinations.
+  const isReset = lastSnapshot !== null &&
+    (snap.t_sim < lastSnapshot.t_sim || snap.manual_mode !== lastSnapshot.manual_mode);
   lastSnapshot = snap;
   syncFleet(snap);
   showNewRefusals(snap);
   trackDestinations(snap, isReset);
   const state = $("#sim-state");
-  state.textContent = snap.sim_state.toLowerCase();
+  const status = snap.sim_state.toLowerCase();
+  state.textContent = snap.manual_mode ? `Manual · ${status}` : status;
   state.dataset.state = snap.sim_state;
   $("#sim-time").textContent = fmt(snap.t_sim);
   $("#sim-seed").textContent = snap.seed;
@@ -626,13 +649,19 @@ function wireForms() {
       clear ? "Fault cleared." : "Fault injected.");
   });
 
+  $("#cabin-pax").addEventListener("input", () => {
+    renderBoarding(lastSnapshot?.cars.find((car) => car.car_id === cabinCar));
+  });
+
   $("#board-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    const leave = event.submitter && event.submitter.value === "exit";
+    if (!event.submitter || event.submitter.disabled) return;
+    const leave = event.submitter.value === "exit";
     const body = { car_id: cabinCar, passenger_id: passengerId() };
     if (!leave) body.weight_kg = number(event.target.weight_kg.value);
-    send(leave ? "/passenger/exit" : "/passenger/board", body,
-      leave ? `${body.passenger_id} left ${cabinCar}.` : `${body.passenger_id} boarded ${cabinCar}.`);
+    send(leave ? "/passenger/leave-cabin" : "/passenger/board-cabin", body,
+      leave ? `Exit requested for ${body.passenger_id}.` : `Boarding requested for ${body.passenger_id}.`,
+      "PASSENGER");
   });
 
   $("#policy-form").addEventListener("submit", (event) => {
@@ -679,7 +708,7 @@ function wireForms() {
     if (t.dataset.maint) {
       send("/maintenance", { car_id: $("#maint-car").value, on: t.dataset.maint === "true" }, "Maintenance updated.");
     }
-    if (t.dataset.sim === "start") send("/sim/start", {}, "Simulation started.");
+    if (t.dataset.sim === "start") send("/sim/start", {}, "Scenario started.");
     if (t.dataset.sim === "pause") send("/sim/pause", {}, "Simulation paused.");
     if (t.dataset.sim === "replay") {
       const trace = $("#trace").value.trim();
@@ -690,7 +719,7 @@ function wireForms() {
     }
     if (t.dataset.sim === "reset") {
       send("/sim/reset", { scenario: $("#scenario").value, seed: number($("#seed").value) ?? 0 },
-        "Simulation reset. Press Start to run it.");
+        "Scenario loaded. Use the panels for manual control or press Start to run the scenario.");
     }
   });
 

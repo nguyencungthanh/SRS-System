@@ -89,7 +89,7 @@ class Engine:
         # D-77: maintenance resets the trip counters every WEAR_RESET_MONTHS months.
         reset_s = WEAR_RESET_MONTHS * sc.wear_month_s
         k = 1
-        while k * reset_s < sc.duration_s:
+        while not sc.manual_mode and k * reset_s < sc.duration_s:
             self.bus.inject(TripCounterReset(t_sim=k * reset_s))
             k += 1
 
@@ -147,7 +147,10 @@ class Engine:
         self.state = SimState.RUNNING
         for entry in inputs:
             msg = from_dict(entry)
-            self.bus.run_until(msg.t_sim)
+            # The live runner queues manual inputs between ticks, including the first
+            # button press at t=0. Queue the entire batch before delivering it.
+            if not self.scenario.manual_mode or msg.t_sim != self.now:
+                self.bus.run_until(msg.t_sim)
             self.submit(msg)
         self.bus.run_until(min(end_t, self.end_t))
         self.stop()
@@ -161,6 +164,8 @@ class Engine:
             "modules": self.module_set.kinds,
             "policy": dataclasses.asdict(self.scenario.policy),
         }
+        if self.scenario.manual_mode:
+            header["manual_mode"] = True
         inputs = [{"type": "input", "message": m} for m in self.inputs]
         footer = {"type": "footer", "end_t": self.now, "log_sha256": self.log_sha256()}
         return [header, *inputs, footer]
@@ -202,6 +207,7 @@ class Engine:
         return {
             "t_sim": self.now,
             "sim_state": self.state.value,
+            "manual_mode": self.scenario.manual_mode,
             "seed": self.seed,
             "contract_version": CONTRACT_VERSION,
             "policy": dispatch["policy"],

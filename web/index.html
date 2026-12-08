@@ -103,10 +103,11 @@
       <div class="panel" data-panel="sim" role="tabpanel" hidden>
         <div class="block controls">
           <h3>Session</h3>
+          <p class="hint">Start scenario begins a fresh scripted run from manual mode.</p>
           <p class="hint">To replay, record a trace first, e.g.
             <code>python -m app.headless --scenario AT-01 --trace run.jsonl</code>, then enter its path.
             The result says whether the new run is IDENTICAL to the recorded one.</p>
-          <button type="button" data-sim="start">Start</button>
+          <button type="button" data-sim="start">Start scenario</button>
           <button type="button" data-sim="pause">Pause</button>
           <label>Scenario <select id="scenario"></select></label>
           <label>Seed <input id="seed" type="number" value="0" min="0"></label>
@@ -174,8 +175,8 @@
 
       <!-- UI-02 Hall panel -->
       <div class="panel" data-panel="hall" role="tabpanel" hidden>
-        <p class="hint">The call buttons on each landing. Anyone can press them. A button lights
-          amber when the call is accepted and fills in once a car owns it.</p>
+        <p class="hint">Press an arrow to call an elevator. Calls run in manual mode before you
+          start a scenario. The button fills in when a car is assigned.</p>
         <div id="hall-panel" class="hall-grid"></div>
       </div>
 
@@ -188,9 +189,12 @@
             <span id="cabin-dir" class="cabin-dir"></span>
             <span id="cabin-status" class="cabin-status"></span>
           </div>
-          <p class="hint">Buttons inside the car are pressed as the passenger below.
-            A destination is only accepted from a passenger who is on board.</p>
-          <label class="who">Passenger <input id="cabin-pax" value="PAX-1" maxlength="20"></label>
+          <div class="who">
+            <label for="cabin-pax">Passenger</label>
+            <input id="cabin-pax" value="PAX-1" maxlength="20">
+            <button type="submit" form="board-form" id="board-cabin" name="op" value="board" disabled>Board cabin</button>
+          </div>
+          <p class="hint" id="boarding-status" role="status">Select a car to board.</p>
           <div id="cabin-buttons" class="cabin-buttons"></div>
           <p class="dest-legend"><span class="pending">Waiting to stop</span><span class="served">Served</span></p>
           <div class="cabin-row">
@@ -200,11 +204,8 @@
           </div>
         </div>
         <form id="board-form" class="block form">
-          <h3>Put a passenger in or out of this car</h3>
-          <p class="hint">A simulation step for the operator: it stands for someone walking in or out.</p>
-          <label>Weight (kg) <input name="weight_kg" type="number" min="1" value="75"></label>
-          <button type="submit" name="op" value="board">Passenger boards</button>
-          <button type="submit" name="op" value="exit">Passenger leaves</button>
+          <label>Passenger weight (kg) <input name="weight_kg" type="number" min="1" value="75" required></label>
+          <button type="submit" name="op" value="exit" formnovalidate disabled>Passenger leaves</button>
         </form>
       </div>
 
@@ -244,6 +245,6 @@
   </main>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-  <script src="app.js"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>

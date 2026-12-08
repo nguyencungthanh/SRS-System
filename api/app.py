@@ -29,8 +29,9 @@ from typing import Any
 
 import anyio
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.types import Scope
 
 from api.audit import RefusalLog
 from api.commands import (
@@ -64,6 +65,14 @@ ENGINE_COMMANDS: dict[str, tuple[SimCommand, dict[str, type]]] = {
 
 HTTP_OK, HTTP_FORBIDDEN, HTTP_CONFLICT = 200, 403, 409
 HTTP_UNPROCESSABLE = 422
+
+
+class ControlRoomFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if path in (".", "index.html", "app.js", "style.css"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def create_app(control: SimControl, web_dir: Path | None = WEB_DIR) -> FastAPI:
@@ -129,7 +138,7 @@ def create_app(control: SimControl, web_dir: Path | None = WEB_DIR) -> FastAPI:
             unsubscribe()  # exactly once, whichever side ended first
 
     if web_dir is not None and web_dir.is_dir():
-        app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
+        app.mount("/", ControlRoomFiles(directory=web_dir, html=True), name="web")
     return app
 
 

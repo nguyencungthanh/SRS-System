@@ -23,6 +23,8 @@ def replay(path: Path, modules: ModuleSet | None = None) -> tuple[Engine, bool]:
     if modules is None:
         modules, _ = module_set(**header["modules"])
     scenario = scenarios.get(header["scenario"], header["seed"])
+    if header.get("manual_mode"):
+        scenario = scenario.for_manual_play()
     engine = Engine(modules, scenario, header["seed"])
     engine.replay_inputs(inputs, footer["end_t"])
     return engine, engine.log_sha256() == footer["log_sha256"]

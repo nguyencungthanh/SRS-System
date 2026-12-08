@@ -174,11 +174,31 @@ class PassengerBoard(Message):
 
 
 @dataclass(frozen=True, kw_only=True)
+class BoardCabin(PassengerBoard):
+    """Open the selected cabin at its landing and board the passenger when fully open."""
+
+    def __post_init__(self) -> None:
+        if not self.car_id or not self.passenger_id:
+            raise ValueError("a car and passenger are required")
+        if self.weight_kg is None or not self.weight_kg > 0:
+            raise ValueError("weight_kg must be positive")
+
+
+@dataclass(frozen=True, kw_only=True)
 class PassengerExit(Message):
     """A virtual passenger leaves the cabin (also manual exit on overload, SEN-04)."""
 
     car_id: str
     passenger_id: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class LeaveCabin(PassengerExit):
+    """Open the selected cabin at its landing so the onboard passenger can leave."""
+
+    def __post_init__(self) -> None:
+        if not self.car_id or not self.passenger_id:
+            raise ValueError("a car and passenger are required")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -503,7 +523,9 @@ ALL_MESSAGES: tuple[type[Message], ...] = (
     HallCallAck,
     CabinDestinationPressed,
     PassengerBoard,
+    BoardCabin,
     PassengerExit,
+    LeaveCabin,
     DoorRequest,
     AlarmPressed,
     MissionRequest,

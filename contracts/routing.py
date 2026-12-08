@@ -14,6 +14,7 @@ from contracts.messages import (
     AlarmPressed,
     Alert,
     AlertAcknowledged,
+    BoardCabin,
     CabinDestinationPressed,
     CabinTelemetry,
     DoorRequest,
@@ -22,6 +23,7 @@ from contracts.messages import (
     FireAlarm,
     HallCallAck,
     HallCallPressed,
+    LeaveCabin,
     MaintenanceSet,
     Message,
     MissionApproval,
@@ -65,7 +67,9 @@ ROUTES: dict[type[Message], tuple[str, ...]] = {
     HallCallAck: (PASSENGERS,),  # the UI reads call state from the snapshot
     CabinDestinationPressed: (BY_CAR,),
     PassengerBoard: (BY_CAR,),
+    BoardCabin: (BY_CAR,),
     PassengerExit: (BY_CAR,),
+    LeaveCabin: (BY_CAR,),
     DoorRequest: (BY_CAR,),
     AlarmPressed: (BY_CAR, CONTROL_CENTER),
     MissionRequest: (CONTROL_CENTER,),
@@ -125,6 +129,8 @@ PRIORITY: dict[type[Message], Priority] = {
     # 3 - passenger and operator input
     HallCallPressed: Priority.INPUT,
     CabinDestinationPressed: Priority.INPUT,
+    BoardCabin: Priority.INPUT,
+    LeaveCabin: Priority.INPUT,
     DoorRequest: Priority.INPUT,
     AlarmPressed: Priority.INPUT,  # an alarm is an occupant event, not a safety input
     MissionRequest: Priority.INPUT,

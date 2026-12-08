@@ -45,12 +45,14 @@ from contracts.enums import (
 from contracts.messages import (
     TIMER_START,
     Alert,
+    BoardCabin,
     CabinDestinationPressed,
     CabinInit,
     CabinTelemetry,
     FaultCleared,
     FaultInjected,
     FireAlarm,
+    LeaveCabin,
     MaintenanceSet,
     Message,
     MissionLoadConfirmed,
@@ -146,6 +148,8 @@ class FakeCabin:
                 self._on_proposal(msg, now, out)
             case RouteVersionQuery():
                 self._on_version_query(msg, now, out)
+            case BoardCabin() | LeaveCabin():
+                self._on_passenger_door_request(msg, now, out)
             case PassengerBoard():
                 self._on_board(msg, now, out)
             case PassengerExit():
@@ -191,6 +195,9 @@ class FakeCabin:
             "locked": self.door == DoorState.CLOSED,
             "load_kg": self.load_kg,
             "passengers": len(self.passengers),
+            "onboard_passenger_ids": sorted(self.passengers),
+            "boarding_allowed": True,  # the fake accepts boarding without a door cycle
+            "board_cabin_available": self._can_use_passenger_door(),
             "mode": self.mode.value,
             "faults": sorted(f.value for f in self.faults),
             "route_version": self.route_version,
@@ -224,6 +231,11 @@ class FakeCabin:
 
     def _can_move(self) -> bool:
         return self.mode in MOVABLE_MODES and not (self.faults & BLOCKING_FAULTS)
+
+    def _can_use_passenger_door(self) -> bool:
+        return not self.moving and (
+            self.door == DoorState.OPEN or self.hold != CabinMode.FAULT_HOLD
+        )
 
     # --- timers and motion -----------------------------------------------------------
 
@@ -284,6 +296,9 @@ class FakeCabin:
             self._serve(self.route.pop(0), now, out)
             self.route_version += 1  # D-16: every change of the stop list
         self.direction = self._direction_to_next()
+        self._open_doors(now, out)
+
+    def _open_doors(self, now: float, out: list[Message]) -> None:
         self.door = DoorState.OPEN
         out.append(self._event(now, ServiceEventType.DOOR_OPENED, self.floor))
         out.append(self._timer(now, DWELL_S, KEY_DOOR, str(self._timer_gen)))
@@ -363,6 +378,20 @@ class FakeCabin:
                 route_version=self.route_version,
             )
         )
+
+    def _on_passenger_door_request(
+        self, msg: BoardCabin | LeaveCabin, now: float, out: list[Message]
+    ) -> None:
+        should_board = isinstance(msg, BoardCabin)
+        aboard = msg.passenger_id in self.passengers
+        if should_board == aboard or not self._can_use_passenger_door():
+            return
+        if self.door == DoorState.CLOSED:
+            self._open_doors(now, out)
+        if isinstance(msg, BoardCabin):
+            self._on_board(msg, now, out)
+        else:
+            self._on_exit(msg, now, out)
 
     def _on_board(self, msg: PassengerBoard, now: float, out: list[Message]) -> None:
         self.passengers[msg.passenger_id] = msg.weight_kg
